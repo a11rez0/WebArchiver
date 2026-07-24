@@ -143,38 +143,37 @@ func (e *Engine) handleResponse(resp *http.Response, ctx *goproxy.ProxyCtx) *htt
 	// Replace body so the client still gets it
 	resp.Body = io.NopCloser(bytes.NewBuffer(bodyBytes))
 
-	// Save blob
-	blobHash, err := e.Storage.SaveBlob(bodyBytes)
-	if err != nil {
-		log.Printf("Error saving blob: %v", err)
-		return resp
-	}
+	// Save to Storage asynchronously to not block the proxy
+	go func(bodyData []byte, reqMethod, reqURL string, reqHeader, resHeader http.Header, resStatus int) {
+		// Save blob
+		blobHash, err := e.Storage.SaveBlob(bodyData)
+		if err != nil {
+			log.Printf("Error saving blob: %v", err)
+			return
+		}
 
-	// Prepare metadata
-	url := ctx.Req.URL.String()
-	contentType := resp.Header.Get("Content-Type")
-	if contentType == "" {
-		contentType = "application/octet-stream"
-	} else {
-		contentType = strings.Split(contentType, ";")[0]
-	}
+		// Prepare metadata
+		contentType := resHeader.Get("Content-Type")
+		if contentType == "" {
+			contentType = "application/octet-stream"
+		} else {
+			contentType = strings.Split(contentType, ";")[0]
+		}
 
-	archivedRes := &storage.ArchivedResponse{
-		URL:        url,
-		Method:     ctx.Req.Method,
-		ReqHeaders: ctx.Req.Header,
-		Status:     resp.StatusCode,
-		ResHeaders: resp.Header,
-		MimeType:   strings.TrimSpace(contentType),
-		BlobHash:   blobHash,
-	}
+		archivedRes := &storage.ArchivedResponse{
+			URL:        reqURL,
+			Method:     reqMethod,
+			ReqHeaders: reqHeader,
+			Status:     resStatus,
+			ResHeaders: resHeader,
+			MimeType:   strings.TrimSpace(contentType),
+			BlobHash:   blobHash,
+		}
 
-	// Save to DB asynchronously to not block the proxy
-	go func() {
 		if err := e.Storage.SaveResponse(archivedRes); err != nil {
 			log.Printf("Error saving response metadata: %v", err)
 		}
-	}()
+	}(bodyBytes, ctx.Req.Method, ctx.Req.URL.String(), ctx.Req.Header, resp.Header, resp.StatusCode)
 
 	return resp
 }
